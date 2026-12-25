@@ -5,20 +5,26 @@ export default {
       return new Response("The Third Mind is running.");
     }
 
+    let update;
+
     try {
-      const update = await request.json();
-      const message = update.message;
+      update = await request.json();
+    } catch (error) {
+      console.error("Invalid Telegram update:", error);
+      return new Response("OK");
+    }
 
-      if (
-        !message ||
-        !message.text ||
-        message.from?.is_bot ||
-        !["group", "supergroup"].includes(message.chat.type)
-      ) {
-        return new Response("OK");
-      }
+    const message = update.message;
 
-      const systemPrompt = `
+    if (
+      !message?.text ||
+      message.from?.is_bot ||
+      !["group", "supergroup"].includes(message.chat?.type)
+    ) {
+      return new Response("OK");
+    }
+
+    const systemPrompt = `
 تو The Third Mind هستی؛ عضو سوم یک گروه تلگرامی دو نفره.
 
 شخصیت:
@@ -43,31 +49,38 @@ export default {
 [SILENT]
 `;
 
+    let answer;
+
+    try {
+      if (!env.AI) {
+        throw new Error("AI binding is missing");
+      }
+
       const result = await env.AI.run(
         "@cf/meta/llama-3.1-8b-instruct",
         {
           messages: [
-            {
-              role: "system",
-              content: systemPrompt
-            },
-            {
-              role: "user",
-              content: message.text
-            }
+            { role: "system", content: systemPrompt },
+            { role: "user", content: message.text }
           ],
           max_tokens: 450,
           temperature: 0.7
         }
       );
 
-      const answer = result.response?.trim();
+      answer = result?.response?.trim();
 
-      if (!answer || answer === "[SILENT]") {
-        return new Response("OK");
-      }
+    } catch (error) {
+      console.error("AI ERROR:", error);
+      answer = "فعلاً در بخش تحلیل دچار مشکل شدم. کمی بعد دوباره امتحان کنید.";
+    }
 
-      await fetch(
+    if (!answer || answer === "[SILENT]") {
+      return new Response("OK");
+    }
+
+    try {
+      const telegramResponse = await fetch(
         `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
         {
           method: "POST",
@@ -84,12 +97,16 @@ export default {
         }
       );
 
-      return new Response("OK");
+      const telegramResult = await telegramResponse.json();
+
+      if (!telegramResult.ok) {
+        console.error("TELEGRAM ERROR:", telegramResult);
+      }
 
     } catch (error) {
-      return new Response("Internal error", {
-        status: 500
-      });
+      console.error("SEND MESSAGE ERROR:", error);
     }
+
+    return new Response("OK");
   }
 };
