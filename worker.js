@@ -5,26 +5,20 @@ export default {
       return new Response("The Third Mind is running.");
     }
 
-    let update;
-
     try {
-      update = await request.json();
-    } catch (error) {
-      console.error("Invalid Telegram update:", error);
-      return new Response("OK");
-    }
+      const update = await request.json();
+      const message = update?.message;
 
-    const message = update.message;
+      // فقط پیام‌های متنی گروه‌ها
+      if (
+        !message?.text ||
+        message.from?.is_bot ||
+        !["group", "supergroup"].includes(message.chat?.type)
+      ) {
+        return new Response("OK");
+      }
 
-    if (
-      !message?.text ||
-      message.from?.is_bot ||
-      !["group", "supergroup"].includes(message.chat?.type)
-    ) {
-      return new Response("OK");
-    }
-
-    const systemPrompt = `
+      const systemPrompt = `
 تو The Third Mind هستی؛ عضو سوم یک گروه تلگرامی دو نفره.
 
 شخصیت:
@@ -49,64 +43,109 @@ export default {
 [SILENT]
 `;
 
-    let answer;
+      let answer = "";
 
-    try {
-      if (!env.AI) {
-        throw new Error("AI binding is missing");
+      // اجرای هوش مصنوعی
+      try {
+        if (!env.AI) {
+          throw new Error("AI binding is missing");
+        }
+
+        const result = await env.AI.run(
+          "@cf/qwen/qwen3.8-27b",
+          {
+            messages: [
+              {
+                role: "system",
+                content: systemPrompt
+              },
+              {
+                role: "user",
+                content: message.text
+              }
+            ],
+            max_completion_tokens: 450,
+            reasoning_effort: "low"
+          }
+        );
+
+        answer =
+          typeof result?.response === "string"
+            ? result.response.trim()
+            : typeof result?.choices?.[0]?.message?.content === "string"
+              ? result.choices[0].message.content.trim()
+              : typeof result?.output_text === "string"
+                ? result.output_text.trim()
+                : "";
+
+        if (!answer) {
+          throw new Error(
+            "AI returned an empty or unexpected response"
+          );
+        }
+
+      } catch (error) {
+        console.error("AI_FAILURE:", {
+          message: error?.message || String(error),
+          stack: error?.stack || "No stack"
+        });
+
+        answer = "فعلاً در بخش تحلیل دچار مشکل شدم. کمی بعد دوباره امتحان کنید.";
       }
 
-      const result = await env.AI.run(
-        "@cf/meta/llama-3.1-8b-instruct",
-        {
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: message.text }
-          ],
-          max_tokens: 450,
-          temperature: 0.7
-        }
-      );
+      if (!answer || answer === "[SILENT]") {
+        return new Response("OK");
+      }
 
-      answer = result?.response?.trim();
+      // ارسال پاسخ به تلگرام
+      try {
+        if (!env.TELEGRAM_BOT_TOKEN) {
+          throw new Error("Telegram token is missing");
+        }
+
+        const telegramResponse = await fetch(
+          `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              chat_id: message.chat.id,
+              text: answer.slice(0, 4000),
+              reply_parameters: {
+                message_id: message.message_id
+              }
+            })
+          }
+        );
+
+        const telegramText = await telegramResponse.text();
+
+        if (!telegramResponse.ok) {
+          console.error("TELEGRAM_FAILURE:", {
+            status: telegramResponse.status,
+            response: telegramText
+          });
+        }
+
+      } catch (error) {
+        console.error("SEND_FAILURE:", {
+          message: error?.message || String(error),
+          stack: error?.stack || "No stack"
+        });
+      }
+
+      return new Response("OK");
 
     } catch (error) {
-      console.error("AI ERROR:", error);
-      answer = "فعلاً در بخش تحلیل دچار مشکل شدم. کمی بعد دوباره امتحان کنید.";
-    }
+      console.error("WORKER_FATAL:", {
+        message: error?.message || String(error),
+        stack: error?.stack || "No stack"
+      });
 
-    if (!answer || answer === "[SILENT]") {
+      // جلوگیری از پاسخ 500 به تلگرام
       return new Response("OK");
     }
-
-    try {
-      const telegramResponse = await fetch(
-        `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            chat_id: message.chat.id,
-            text: answer.slice(0, 4000),
-            reply_parameters: {
-              message_id: message.message_id
-            }
-          })
-        }
-      );
-
-      const telegramResult = await telegramResponse.json();
-
-      if (!telegramResult.ok) {
-        console.error("TELEGRAM ERROR:", telegramResult);
-      }
-
-    } catch (error) {
-      console.error("SEND MESSAGE ERROR:", error);
-    }
-
-    return new Response("OK");
   }
 };
