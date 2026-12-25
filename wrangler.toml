@@ -4,3 +4,6 @@ compatibility_date = "2026-12-20"
 
 [ai]
 binding = "AI"
+[observability]
+enabled = true
+head_sampling_rate = 1
